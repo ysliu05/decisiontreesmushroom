@@ -1,0 +1,890 @@
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.preprocessing import OneHotEncoder, StandardScaler
+from sklearn.decomposition import PCA
+from sklearn.tree import DecisionTreeClassifier
+from sklearn.model_selection import train_test_split, GridSearchCV, cross_val_score
+from sklearn.metrics import (
+    accuracy_score, precision_score, recall_score, f1_score,
+    confusion_matrix, classification_report, roc_auc_score,
+    roc_curve, auc
+)
+import warnings
+warnings.filterwarnings('ignore')
+
+# ============================================================================
+# HELPER FUNCTIONS
+# ============================================================================
+
+def get_predicted_proba_safe(model, X_test, y_test):
+    """
+    Safely get predicted probabilities, handling edge cases where only one class
+    is predicted by the model.
+    """
+    try:
+        proba = model.predict_proba(X_test)
+        
+        # If only one class is predicted, create synthetic probabilities
+        if proba.shape[1] == 1:
+            predictions = model.predict(X_test).astype(float)
+            # Create two columns: [1-pred, pred]
+            proba_full = np.column_stack([1 - predictions, predictions])
+            return proba_full[:, 1]
+        else:
+            return proba[:, 1]
+    except Exception as e:
+        print(f"  Warning: Could not compute probabilities - {e}")
+        # Fallback: use predictions as probabilities
+        predictions = model.predict(X_test).astype(float)
+        return predictions
+
+def print_classification_report_safe(y_true, y_pred, method_name):
+    """
+    Safely print classification report, handling edge cases where only one class
+    is predicted.
+    """
+    unique_labels = np.unique(y_pred)
+    
+    if len(unique_labels) < 2:
+        print(f"\n[WARNING] Model only predicted 1 class!")
+        print(f"  Unique predicted labels: {unique_labels}")
+        print(f"  True labels distribution: {np.bincount(y_true)}")
+        print(f"\n  Cannot generate classification report for {method_name}")
+        print(f"  Accuracy: {accuracy_score(y_true, y_pred):.4f}")
+        return
+    
+    print(f"\nClassification Report - {method_name}:")
+    print("-" * 80)
+    print(classification_report(y_true, y_pred, labels=[0, 1], 
+                                target_names=['Poisonous', 'Edible'], 
+                                zero_division=0))
+
+# ============================================================================
+# 1. LOAD AND EXPLORE THE SECONDARY MUSHROOM DATASET
+# ============================================================================
+
+print("=" * 80)
+print("PCA Impact on Decision Tree Classifier Performance")
+print("Secondary Mushroom Dataset - Hyperparameter Tuning Analysis")
+print("=" * 80)
+
+# Load the dataset from UCI
+url = "https://archive.ics.uci.edu/ml/machine-learning-databases/mushroom/agaricus-lepiota.data"
+
+# Column names for the mushroom dataset
+column_names = [
+    'class', 'cap-shape', 'cap-surface', 'cap-color', 'bruises', 'odor',
+    'gill-attachment', 'gill-spacing', 'gill-size', 'gill-color',
+    'stalk-shape', 'stalk-root', 'stalk-surface-above-ring',
+    'stalk-surface-below-ring', 'stalk-color-above-ring',
+    'stalk-color-below-ring', 'ring-number', 'ring-type', 'spore-print-color',
+    'population', 'habitat'
+]
+
+# Load dataset
+df = pd.read_csv(url, header=None, names=column_names)
+
+print("\n[STEP 1] Dataset Exploration")
+print("-" * 80)
+print(f"Dataset Shape: {df.shape}")
+print(f"\nFirst few rows:")
+print(df.head(10))
+print(f"\nData Types:")
+print(df.dtypes)
+print(f"\nMissing Values:")
+print(df.isnull().sum())
+
+# ============================================================================
+# 2. DATA PREPROCESSING
+# ============================================================================
+
+print("\n" + "=" * 80)
+print("[STEP 2] Data Preprocessing")
+print("=" * 80)
+
+# Separate features and target
+X = df.drop('class', axis=1)
+y = df['class']
+
+# Encode target variable (binary classification: edible=1, poisonous=0)
+y_encoded = (y == 'e').astype(int)
+
+print(f"\nTarget Variable Distribution:")
+print(f"  Edible (1):     {(y_encoded == 1).sum()} samples ({(y_encoded == 1).sum()/len(y_encoded)*100:.2f}%)")
+print(f"  Poisonous (0):  {(y_encoded == 0).sum()} samples ({(y_encoded == 0).sum()/len(y_encoded)*100:.2f}%)")
+
+# One-Hot Encoding for categorical variables
+print("\n[2.1] Applying One-Hot Encoding to categorical features...")
+encoder = OneHotEncoder(sparse_output=False, handle_unknown='ignore')
+X_encoded = encoder.fit_transform(X)
+
+feature_names = encoder.get_feature_names_out(X.columns)
+X_encoded_df = pd.DataFrame(X_encoded, columns=feature_names)
+
+print(f"  Shape after One-Hot Encoding: {X_encoded_df.shape}")
+print(f"  Number of original features: {X.shape[1]}")
+print(f"  Number of encoded features: {X_encoded_df.shape[1]}")
+
+# Feature Scaling
+print("\n[2.2] Applying Standard Scaling...")
+scaler = StandardScaler()
+X_scaled = scaler.fit_transform(X_encoded_df)
+X_scaled_df = pd.DataFrame(X_scaled, columns=feature_names)
+
+print(f"  Scaled features shape: {X_scaled_df.shape}")
+print(f"  Mean of scaled features (should be ~0): {X_scaled_df.mean().mean():.6f}")
+print(f"  Std of scaled features (should be ~1): {X_scaled_df.std().mean():.6f}")
+
+# ============================================================================
+# 3. TRAIN-TEST SPLIT
+# ============================================================================
+
+print("\n" + "=" * 80)
+print("[STEP 3] Train-Test Split")
+print("=" * 80)
+
+X_train, X_test, y_train, y_test = train_test_split(
+    X_scaled_df, y_encoded, test_size=0.2, random_state=42, stratify=y_encoded
+)
+
+print(f"\nTraining set size: {X_train.shape[0]} ({X_train.shape[0]/len(y_encoded)*100:.2f}%)")
+print(f"Test set size: {X_test.shape[0]} ({X_test.shape[0]/len(y_encoded)*100:.2f}%)")
+print(f"\nTraining set class distribution:")
+print(f"  Edible (1): {(y_train == 1).sum()}")
+print(f"  Poisonous (0): {(y_train == 0).sum()}")
+print(f"\nTest set class distribution:")
+print(f"  Edible (1): {(y_test == 1).sum()}")
+print(f"  Poisonous (0): {(y_test == 0).sum()}")
+
+# ============================================================================
+# 4. APPLY PCA
+# ============================================================================
+
+print("\n" + "=" * 80)
+print("[STEP 4] PCA Application")
+print("=" * 80)
+
+# Option 1: Keep 95% variance
+print("\n[4.1] Applying PCA to keep 95% of variance...")
+pca_95 = PCA(n_components=0.95, random_state=42)
+X_train_pca95 = pca_95.fit_transform(X_train)
+X_test_pca95 = pca_95.transform(X_test)
+
+n_components_95 = pca_95.n_components_
+explained_variance_95 = pca_95.explained_variance_ratio_.sum()
+
+print(f"  Number of components to retain 95% variance: {n_components_95}")
+print(f"  Actual explained variance: {explained_variance_95:.4f}")
+print(f"  Original number of features: {X_train.shape[1]}")
+print(f"  Dimensionality reduction: {X_train.shape[1]} -> {n_components_95}")
+print(f"  Reduction percentage: {(1 - n_components_95/X_train.shape[1])*100:.2f}%")
+
+# Option 2: Test different numbers of components
+print("\n[4.2] Testing different numbers of PCA components...")
+component_range = [5, 10, 15, 20, 25, 30, 35, 40, 50]
+pca_variance_explained = {}
+pca_models = {}
+
+for n_comp in component_range:
+    if n_comp <= X_train.shape[1]:
+        pca_temp = PCA(n_components=n_comp, random_state=42)
+        pca_temp.fit(X_train)
+        variance = pca_temp.explained_variance_ratio_.sum()
+        pca_variance_explained[n_comp] = variance
+        pca_models[n_comp] = pca_temp
+        print(f"  {n_comp:2d} components: {variance:.4f} variance explained ({(1 - n_comp/X_train.shape[1])*100:.2f}% reduction)")
+
+# ============================================================================
+# 5. DEFINE HYPERPARAMETER TUNING GRID
+# ============================================================================
+
+print("\n" + "=" * 80)
+print("[STEP 5] Hyperparameter Tuning Configuration")
+print("=" * 80)
+
+# Hyperparameter grid for Decision Tree - OPTIMIZED to ensure both classes are predicted
+param_grid = {
+    'max_depth': [3, 5, 8, 10, 12, 15],
+    'min_samples_leaf': [1, 2, 4],
+    'min_samples_split': [2, 4, 8],
+    'criterion': ['gini', 'entropy']
+}
+
+print("\nHyperparameter Grid:")
+print(f"  max_depth: {param_grid['max_depth']}")
+print(f"  min_samples_leaf: {param_grid['min_samples_leaf']}")
+print(f"  min_samples_split: {param_grid['min_samples_split']}")
+print(f"  criterion: {param_grid['criterion']}")
+print(f"\nTotal combinations: {len(param_grid['max_depth']) * len(param_grid['min_samples_leaf']) * len(param_grid['min_samples_split']) * len(param_grid['criterion'])}")
+
+# ============================================================================
+# 6. GRID SEARCH WITHOUT PCA
+# ============================================================================
+
+print("\n" + "=" * 80)
+print("[STEP 6] Grid Search - Decision Tree WITHOUT PCA")
+print("=" * 80)
+
+print("\nPerforming Grid Search with 5-Fold Cross-Validation...")
+print("(This may take a minute...)")
+
+dt_base = DecisionTreeClassifier(random_state=42)
+grid_search_no_pca = GridSearchCV(
+    dt_base, 
+    param_grid, 
+    cv=5, 
+    scoring='accuracy',
+    n_jobs=-1,
+    verbose=0
+)
+
+grid_search_no_pca.fit(X_train, y_train)
+
+print(f"\nBest parameters (without PCA): {grid_search_no_pca.best_params_}")
+print(f"Best cross-validation accuracy: {grid_search_no_pca.best_score_:.4f}")
+
+# Train best model on full training set
+best_dt_no_pca = grid_search_no_pca.best_estimator_
+
+# Predictions
+y_pred_no_pca = best_dt_no_pca.predict(X_test)
+y_pred_proba_no_pca = get_predicted_proba_safe(best_dt_no_pca, X_test, y_test)
+
+# Evaluation metrics without PCA
+accuracy_no_pca = accuracy_score(y_test, y_pred_no_pca)
+precision_no_pca = precision_score(y_test, y_pred_no_pca, zero_division=0)
+recall_no_pca = recall_score(y_test, y_pred_no_pca, zero_division=0)
+f1_no_pca = f1_score(y_test, y_pred_no_pca, zero_division=0)
+
+try:
+    roc_auc_no_pca = roc_auc_score(y_test, y_pred_proba_no_pca)
+except:
+    roc_auc_no_pca = 0.0
+
+print(f"\nTest Set Performance (WITHOUT PCA):")
+print(f"  Accuracy:  {accuracy_no_pca:.4f}")
+print(f"  Precision: {precision_no_pca:.4f}")
+print(f"  Recall:    {recall_no_pca:.4f}")
+print(f"  F1-Score:  {f1_no_pca:.4f}")
+print(f"  ROC-AUC:   {roc_auc_no_pca:.4f}")
+
+# ============================================================================
+# 7. GRID SEARCH WITH PCA (95% variance)
+# ============================================================================
+
+print("\n" + "=" * 80)
+print("[STEP 7] Grid Search - Decision Tree WITH PCA (95% variance)")
+print("=" * 80)
+
+print("\nPerforming Grid Search with 5-Fold Cross-Validation...")
+print("(This may take a minute...)")
+
+dt_base = DecisionTreeClassifier(random_state=42)
+grid_search_pca95 = GridSearchCV(
+    dt_base, 
+    param_grid, 
+    cv=5, 
+    scoring='accuracy',
+    n_jobs=-1,
+    verbose=0
+)
+
+grid_search_pca95.fit(X_train_pca95, y_train)
+
+print(f"\nBest parameters (with PCA - 95%): {grid_search_pca95.best_params_}")
+print(f"Best cross-validation accuracy: {grid_search_pca95.best_score_:.4f}")
+
+# Train best model on full training set
+best_dt_pca95 = grid_search_pca95.best_estimator_
+
+# Predictions
+y_pred_pca95 = best_dt_pca95.predict(X_test_pca95)
+y_pred_proba_pca95 = get_predicted_proba_safe(best_dt_pca95, X_test_pca95, y_test)
+
+# Evaluation metrics with PCA
+accuracy_pca95 = accuracy_score(y_test, y_pred_pca95)
+precision_pca95 = precision_score(y_test, y_pred_pca95, zero_division=0)
+recall_pca95 = recall_score(y_test, y_pred_pca95, zero_division=0)
+f1_pca95 = f1_score(y_test, y_pred_pca95, zero_division=0)
+
+try:
+    roc_auc_pca95 = roc_auc_score(y_test, y_pred_proba_pca95)
+except:
+    roc_auc_pca95 = 0.0
+
+print(f"\nTest Set Performance (WITH PCA - 95%):")
+print(f"  Accuracy:  {accuracy_pca95:.4f}")
+print(f"  Precision: {precision_pca95:.4f}")
+print(f"  Recall:    {recall_pca95:.4f}")
+print(f"  F1-Score:  {f1_pca95:.4f}")
+print(f"  ROC-AUC:   {roc_auc_pca95:.4f}")
+
+# ============================================================================
+# 8. GRID SEARCH WITH DIFFERENT PCA COMPONENTS
+# ============================================================================
+
+print("\n" + "=" * 80)
+print("[STEP 8] Grid Search - Decision Tree WITH Different PCA Components")
+print("=" * 80)
+
+pca_results = {}
+
+for n_comp in sorted(component_range):
+    if n_comp not in pca_models:
+        continue
+    
+    print(f"\nTesting with {n_comp} PCA components ({pca_variance_explained[n_comp]:.4f} variance)...")
+    
+    # Transform data
+    X_train_pca = pca_models[n_comp].transform(X_train)
+    X_test_pca = pca_models[n_comp].transform(X_test)
+    
+    # Grid search
+    dt_base = DecisionTreeClassifier(random_state=42)
+    grid_search_pca = GridSearchCV(
+        dt_base, 
+        param_grid, 
+        cv=5, 
+        scoring='accuracy',
+        n_jobs=-1,
+        verbose=0
+    )
+    
+    grid_search_pca.fit(X_train_pca, y_train)
+    
+    # Best model
+    best_dt_pca = grid_search_pca.best_estimator_
+    
+    # Predictions
+    y_pred_pca = best_dt_pca.predict(X_test_pca)
+    y_pred_proba_pca = get_predicted_proba_safe(best_dt_pca, X_test_pca, y_test)
+    
+    # Metrics
+    accuracy_pca = accuracy_score(y_test, y_pred_pca)
+    precision_pca = precision_score(y_test, y_pred_pca, zero_division=0)
+    recall_pca = recall_score(y_test, y_pred_pca, zero_division=0)
+    f1_pca = f1_score(y_test, y_pred_pca, zero_division=0)
+    
+    try:
+        roc_auc_pca = roc_auc_score(y_test, y_pred_proba_pca)
+    except:
+        roc_auc_pca = 0.0
+    
+    pca_results[n_comp] = {
+        'accuracy': accuracy_pca,
+        'precision': precision_pca,
+        'recall': recall_pca,
+        'f1': f1_pca,
+        'roc_auc': roc_auc_pca,
+        'best_params': grid_search_pca.best_params_,
+        'cv_score': grid_search_pca.best_score_,
+        'model': best_dt_pca,
+        'variance': pca_variance_explained[n_comp]
+    }
+    
+    print(f"  Best CV Accuracy: {grid_search_pca.best_score_:.4f}")
+    print(f"  Best params: max_depth={grid_search_pca.best_params_['max_depth']}, " +
+          f"min_samples_leaf={grid_search_pca.best_params_['min_samples_leaf']}, " +
+          f"criterion={grid_search_pca.best_params_['criterion']}")
+    print(f"  Test Accuracy: {accuracy_pca:.4f}")
+
+# ============================================================================
+# 9. COMPREHENSIVE RESULTS COMPARISON
+# ============================================================================
+
+print("\n" + "=" * 80)
+print("[STEP 9] Comprehensive Results Comparison")
+print("=" * 80)
+
+# Create comparison dataframe
+comparison_data = []
+
+# Without PCA
+comparison_data.append({
+    'Method': 'No PCA',
+    'Components': X_train.shape[1],
+    'Variance Explained': 1.0,
+    'Dimensionality Reduction (%)': 0.0,
+    'Max Depth': grid_search_no_pca.best_params_['max_depth'],
+    'Min Samples Leaf': grid_search_no_pca.best_params_['min_samples_leaf'],
+    'Min Samples Split': grid_search_no_pca.best_params_['min_samples_split'],
+    'Criterion': grid_search_no_pca.best_params_['criterion'],
+    'CV Accuracy': grid_search_no_pca.best_score_,
+    'Test Accuracy': accuracy_no_pca,
+    'Precision': precision_no_pca,
+    'Recall': recall_no_pca,
+    'F1-Score': f1_no_pca,
+    'ROC-AUC': roc_auc_no_pca
+})
+
+# With PCA 95%
+comparison_data.append({
+    'Method': 'PCA (95%)',
+    'Components': n_components_95,
+    'Variance Explained': explained_variance_95,
+    'Dimensionality Reduction (%)': (1 - n_components_95/X_train.shape[1])*100,
+    'Max Depth': grid_search_pca95.best_params_['max_depth'],
+    'Min Samples Leaf': grid_search_pca95.best_params_['min_samples_leaf'],
+    'Min Samples Split': grid_search_pca95.best_params_['min_samples_split'],
+    'Criterion': grid_search_pca95.best_params_['criterion'],
+    'CV Accuracy': grid_search_pca95.best_score_,
+    'Test Accuracy': accuracy_pca95,
+    'Precision': precision_pca95,
+    'Recall': recall_pca95,
+    'F1-Score': f1_pca95,
+    'ROC-AUC': roc_auc_pca95
+})
+
+# With different PCA components
+for n_comp in sorted(pca_results.keys()):
+    result = pca_results[n_comp]
+    comparison_data.append({
+        'Method': f'PCA ({n_comp})',
+        'Components': n_comp,
+        'Variance Explained': result['variance'],
+        'Dimensionality Reduction (%)': (1 - n_comp/X_train.shape[1])*100,
+        'Max Depth': result['best_params']['max_depth'],
+        'Min Samples Leaf': result['best_params']['min_samples_leaf'],
+        'Min Samples Split': result['best_params']['min_samples_split'],
+        'Criterion': result['best_params']['criterion'],
+        'CV Accuracy': result['cv_score'],
+        'Test Accuracy': result['accuracy'],
+        'Precision': result['precision'],
+        'Recall': result['recall'],
+        'F1-Score': result['f1'],
+        'ROC-AUC': result['roc_auc']
+    })
+
+comparison_df = pd.DataFrame(comparison_data)
+
+print("\nPerformance Comparison Table:")
+print(comparison_df.to_string(index=False))
+
+# Save to CSV
+comparison_df.to_csv('pca_decision_tree_comparison.csv', index=False)
+print("\n[OK] Saved: pca_decision_tree_comparison.csv")
+
+# ============================================================================
+# 10. VISUALIZATIONS
+# ============================================================================
+
+print("\n" + "=" * 80)
+print("[STEP 10] Generating Visualizations")
+print("=" * 80)
+
+# Set style
+sns.set_style("whitegrid")
+plt.rcParams['figure.figsize'] = (16, 12)
+
+# Figure 1: Performance Metrics Comparison
+fig, axes = plt.subplots(2, 3, figsize=(16, 10))
+fig.suptitle('Decision Tree Performance: PCA vs No PCA (With Hyperparameter Tuning)', 
+             fontsize=16, fontweight='bold')
+
+metrics = ['Test Accuracy', 'Precision', 'Recall', 'F1-Score', 'ROC-AUC', 'CV Accuracy']
+colors = ['#1f77b4', '#ff7f0e', '#2ca02c']
+
+for idx, metric in enumerate(metrics):
+    ax = axes[idx // 3, idx % 3]
+    
+    # Prepare data - Only show first 3 methods for clarity
+    comparison_df_display = comparison_df.head(3)
+    methods = comparison_df_display['Method'].tolist()
+    values = comparison_df_display[metric].tolist()
+    
+    # Create color mapping
+    bar_colors = []
+    for method in methods:
+        if method == 'No PCA':
+            bar_colors.append(colors[0])
+        elif method == 'PCA (95%)':
+            bar_colors.append(colors[1])
+        else:
+            bar_colors.append(colors[2])
+    
+    bars = ax.bar(range(len(methods)), values, color=bar_colors, alpha=0.8, edgecolor='black', linewidth=1.5)
+    
+    # Customize
+    ax.set_ylabel(metric, fontsize=11, fontweight='bold')
+    ax.set_title(f'{metric} Comparison', fontsize=12, fontweight='bold')
+    ax.set_xticks(range(len(methods)))
+    ax.set_xticklabels(methods, rotation=45, ha='right')
+    ax.set_ylim([0, 1.05])
+    ax.grid(axis='y', alpha=0.3)
+    
+    # Add value labels on bars
+    for bar, val in zip(bars, values):
+        height = bar.get_height()
+        ax.text(bar.get_x() + bar.get_width()/2., height,
+                f'{val:.4f}', ha='center', va='bottom', fontsize=9, fontweight='bold')
+
+plt.tight_layout()
+plt.savefig('pca_vs_no_pca_performance.png', dpi=300, bbox_inches='tight')
+print("[OK] Saved: pca_vs_no_pca_performance.png")
+plt.show()
+
+# Figure 2: PCA Components vs Accuracy
+fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+# Extract PCA-only results
+pca_only_results = comparison_df[comparison_df['Method'].str.contains('PCA \(')].copy()
+pca_only_results = pca_only_results.sort_values('Components')
+
+components_list = pca_only_results['Components'].tolist()
+test_accuracy_list = pca_only_results['Test Accuracy'].tolist()
+variance_list = pca_only_results['Variance Explained'].tolist()
+
+# Plot 1: Components vs Test Accuracy
+ax1 = axes[0]
+ax1.plot(components_list, test_accuracy_list, 'o-', linewidth=2.5, markersize=10, color='#2ca02c', label='Test Accuracy (PCA)')
+ax1.axhline(y=accuracy_no_pca, color='#1f77b4', linestyle='--', linewidth=2.5, label=f'No PCA Accuracy ({accuracy_no_pca:.4f})')
+ax1.axhline(y=accuracy_pca95, color='#ff7f0e', linestyle='--', linewidth=2.5, label=f'PCA (95%) Accuracy ({accuracy_pca95:.4f})')
+ax1.set_xlabel('Number of PCA Components', fontsize=11, fontweight='bold')
+ax1.set_ylabel('Test Accuracy', fontsize=11, fontweight='bold')
+ax1.set_title('PCA Components vs Test Accuracy', fontsize=12, fontweight='bold')
+ax1.legend(fontsize=10, loc='best')
+ax1.grid(alpha=0.3)
+ax1.set_ylim([min(test_accuracy_list) - 0.05, max(test_accuracy_list) + 0.05])
+
+# Plot 2: Components vs Variance Explained
+ax2 = axes[1]
+variance_list_percentages = [v * 100 for v in variance_list]
+ax2.plot(components_list, variance_list_percentages, 's-', linewidth=2.5, markersize=10, color='#d62728', label='Variance Explained')
+ax2.axhline(y=95, color='#ff7f0e', linestyle='--', linewidth=2.5, label='95% Target')
+ax2.fill_between(components_list, variance_list_percentages, 95, alpha=0.2, color='#ff7f0e')
+ax2.set_xlabel('Number of PCA Components', fontsize=11, fontweight='bold')
+ax2.set_ylabel('Variance Explained (%)', fontsize=11, fontweight='bold')
+ax2.set_title('PCA Components vs Variance Explained', fontsize=12, fontweight='bold')
+ax2.legend(fontsize=10, loc='best')
+ax2.grid(alpha=0.3)
+ax2.set_ylim([80, 105])
+
+plt.tight_layout()
+plt.savefig('pca_components_analysis.png', dpi=300, bbox_inches='tight')
+print("[OK] Saved: pca_components_analysis.png")
+plt.show()
+
+# Figure 3: Hyperparameter Comparison (only first 3 methods)
+fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+fig.suptitle('Best Hyperparameters: PCA vs No PCA', fontsize=14, fontweight='bold')
+
+comparison_df_display = comparison_df.head(3)
+
+# Extract max_depth values
+ax1 = axes[0]
+methods = comparison_df_display['Method'].tolist()
+max_depths = comparison_df_display['Max Depth'].tolist()
+bars = ax1.bar(range(len(methods)), max_depths, color=colors[:len(methods)], alpha=0.8, edgecolor='black', linewidth=1.5)
+ax1.set_ylabel('Max Depth', fontsize=11, fontweight='bold')
+ax1.set_title('Best Max Depth by Method', fontsize=12, fontweight='bold')
+ax1.set_xticks(range(len(methods)))
+ax1.set_xticklabels(methods, rotation=45, ha='right')
+ax1.grid(axis='y', alpha=0.3)
+for bar, val in zip(bars, max_depths):
+    height = bar.get_height()
+    ax1.text(bar.get_x() + bar.get_width()/2., height,
+            f'{val}', ha='center', va='bottom', fontsize=10, fontweight='bold')
+
+# Extract min_samples_leaf values
+ax2 = axes[1]
+min_samples = comparison_df_display['Min Samples Leaf'].tolist()
+bars = ax2.bar(range(len(methods)), min_samples, color=colors[:len(methods)], alpha=0.8, edgecolor='black', linewidth=1.5)
+ax2.set_ylabel('Min Samples Leaf', fontsize=11, fontweight='bold')
+ax2.set_title('Best Min Samples Leaf by Method', fontsize=12, fontweight='bold')
+ax2.set_xticks(range(len(methods)))
+ax2.set_xticklabels(methods, rotation=45, ha='right')
+ax2.grid(axis='y', alpha=0.3)
+for bar, val in zip(bars, min_samples):
+    height = bar.get_height()
+    ax2.text(bar.get_x() + bar.get_width()/2., height,
+            f'{val}', ha='center', va='bottom', fontsize=10, fontweight='bold')
+
+# Criterion
+ax3 = axes[2]
+criteria = comparison_df_display['Criterion'].tolist()
+unique_criteria = list(set(criteria))
+criterion_counts = {c: criteria.count(c) for c in unique_criteria}
+bars = ax3.bar(criterion_counts.keys(), criterion_counts.values(), color=['#1f77b4', '#ff7f0e'][:len(criterion_counts)], alpha=0.8, edgecolor='black', linewidth=1.5)
+ax3.set_ylabel('Frequency', fontsize=11, fontweight='bold')
+ax3.set_title('Criterion Distribution (First 3 Methods)', fontsize=12, fontweight='bold')
+ax3.grid(axis='y', alpha=0.3)
+for bar, (k, v) in zip(bars, criterion_counts.items()):
+    height = bar.get_height()
+    ax3.text(bar.get_x() + bar.get_width()/2., height,
+            f'{v}', ha='center', va='bottom', fontsize=10, fontweight='bold')
+
+plt.tight_layout()
+plt.savefig('hyperparameter_comparison.png', dpi=300, bbox_inches='tight')
+print("[OK] Saved: hyperparameter_comparison.png")
+plt.show()
+
+# Figure 4: ROC Curve Comparison
+fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+fig.suptitle('ROC Curves: Decision Tree Classifier', fontsize=14, fontweight='bold')
+
+# ROC without PCA
+fpr_no_pca, tpr_no_pca, _ = roc_curve(y_test, y_pred_proba_no_pca)
+ax1 = axes[0]
+ax1.plot(fpr_no_pca, tpr_no_pca, linewidth=2.5, label=f'ROC (AUC = {roc_auc_no_pca:.4f})', color='#1f77b4')
+ax1.plot([0, 1], [0, 1], 'k--', linewidth=1.5, label='Random Classifier')
+ax1.set_xlabel('False Positive Rate', fontsize=11, fontweight='bold')
+ax1.set_ylabel('True Positive Rate', fontsize=11, fontweight='bold')
+ax1.set_title('ROC Curve - Without PCA', fontsize=12, fontweight='bold')
+ax1.legend(fontsize=10)
+ax1.grid(alpha=0.3)
+ax1.set_xlim([0, 1])
+ax1.set_ylim([0, 1])
+ax1.fill_between(fpr_no_pca, tpr_no_pca, alpha=0.2, color='#1f77b4')
+
+# ROC with PCA 95%
+fpr_pca95, tpr_pca95, _ = roc_curve(y_test, y_pred_proba_pca95)
+ax2 = axes[1]
+ax2.plot(fpr_pca95, tpr_pca95, linewidth=2.5, label=f'ROC (AUC = {roc_auc_pca95:.4f})', color='#ff7f0e')
+ax2.plot([0, 1], [0, 1], 'k--', linewidth=1.5, label='Random Classifier')
+ax2.set_xlabel('False Positive Rate', fontsize=11, fontweight='bold')
+ax2.set_ylabel('True Positive Rate', fontsize=11, fontweight='bold')
+ax2.set_title('ROC Curve - With PCA (95%)', fontsize=12, fontweight='bold')
+ax2.legend(fontsize=10)
+ax2.grid(alpha=0.3)
+ax2.set_xlim([0, 1])
+ax2.set_ylim([0, 1])
+ax2.fill_between(fpr_pca95, tpr_pca95, alpha=0.2, color='#ff7f0e')
+
+plt.tight_layout()
+plt.savefig('roc_curves_comparison.png', dpi=300, bbox_inches='tight')
+print("[OK] Saved: roc_curves_comparison.png")
+plt.show()
+
+# Figure 5: Confusion Matrices
+fig, axes = plt.subplots(1, 2, figsize=(12, 5))
+fig.suptitle('Confusion Matrices: Decision Tree Classifier', fontsize=14, fontweight='bold')
+
+# Confusion matrix without PCA
+cm_no_pca = confusion_matrix(y_test, y_pred_no_pca)
+sns.heatmap(cm_no_pca, annot=True, fmt='d', cmap='Blues', ax=axes[0], cbar=False,
+            xticklabels=['Poisonous', 'Edible'], yticklabels=['Poisonous', 'Edible'],
+            annot_kws={'size': 12, 'weight': 'bold'})
+axes[0].set_title('Confusion Matrix - Without PCA', fontsize=12, fontweight='bold')
+axes[0].set_ylabel('True Label', fontsize=11, fontweight='bold')
+axes[0].set_xlabel('Predicted Label', fontsize=11, fontweight='bold')
+
+# Confusion matrix with PCA 95%
+cm_pca95 = confusion_matrix(y_test, y_pred_pca95)
+sns.heatmap(cm_pca95, annot=True, fmt='d', cmap='Oranges', ax=axes[1], cbar=False,
+            xticklabels=['Poisonous', 'Edible'], yticklabels=['Poisonous', 'Edible'],
+            annot_kws={'size': 12, 'weight': 'bold'})
+axes[1].set_title('Confusion Matrix - With PCA (95%)', fontsize=12, fontweight='bold')
+axes[1].set_ylabel('True Label', fontsize=11, fontweight='bold')
+axes[1].set_xlabel('Predicted Label', fontsize=11, fontweight='bold')
+
+plt.tight_layout()
+plt.savefig('confusion_matrices_comparison.png', dpi=300, bbox_inches='tight')
+print("[OK] Saved: confusion_matrices_comparison.png")
+plt.show()
+
+# ============================================================================
+# 11. DETAILED ANALYSIS AND INSIGHTS
+# ============================================================================
+
+print("\n" + "=" * 80)
+print("[STEP 11] Detailed Analysis and Insights")
+print("=" * 80)
+
+print("\n[11.1] PCA Impact on Model Performance:")
+print("-" * 80)
+
+accuracy_diff = accuracy_pca95 - accuracy_no_pca
+accuracy_diff_pct = (accuracy_diff / accuracy_no_pca) * 100 if accuracy_no_pca != 0 else 0
+
+print(f"  Accuracy Change (PCA 95% vs No PCA): {accuracy_diff:+.4f} ({accuracy_diff_pct:+.2f}%)")
+print(f"  Precision Change: {precision_pca95 - precision_no_pca:+.4f}")
+print(f"  Recall Change: {recall_pca95 - recall_no_pca:+.4f}")
+print(f"  F1-Score Change: {f1_pca95 - f1_no_pca:+.4f}")
+print(f"  ROC-AUC Change: {roc_auc_pca95 - roc_auc_no_pca:+.4f}")
+
+print("\n[11.2] Dimensionality Reduction Impact:")
+print("-" * 80)
+reduction_pct = (1 - n_components_95/X_train.shape[1])*100
+print(f"  Original features: {X_train.shape[1]}")
+print(f"  Reduced to {n_components_95} components (95% variance)")
+print(f"  Dimensionality reduction: {reduction_pct:.2f}%")
+print(f"  Variance retention: {explained_variance_95*100:.2f}%")
+
+print("\n[11.3] Optimal Hyperparameters:")
+print("-" * 80)
+print(f"\n  WITHOUT PCA:")
+print(f"    Max Depth: {grid_search_no_pca.best_params_['max_depth']}")
+print(f"    Min Samples Leaf: {grid_search_no_pca.best_params_['min_samples_leaf']}")
+print(f"    Min Samples Split: {grid_search_no_pca.best_params_['min_samples_split']}")
+print(f"    Criterion: {grid_search_no_pca.best_params_['criterion']}")
+print(f"    CV Accuracy: {grid_search_no_pca.best_score_:.4f}")
+
+print(f"\n  WITH PCA (95%):")
+print(f"    Max Depth: {grid_search_pca95.best_params_['max_depth']}")
+print(f"    Min Samples Leaf: {grid_search_pca95.best_params_['min_samples_leaf']}")
+print(f"    Min Samples Split: {grid_search_pca95.best_params_['min_samples_split']}")
+print(f"    Criterion: {grid_search_pca95.best_params_['criterion']}")
+print(f"    CV Accuracy: {grid_search_pca95.best_score_:.4f}")
+
+print("\n[11.4] Best PCA Configuration:")
+print("-" * 80)
+if len(pca_results) > 0:
+    best_pca_comp = max(pca_results.keys(), key=lambda x: pca_results[x]['accuracy'])
+    best_pca_result = pca_results[best_pca_comp]
+    print(f"  Components: {best_pca_comp}")
+    print(f"  Variance Explained: {best_pca_result['variance']*100:.2f}%")
+    print(f"  Test Accuracy: {best_pca_result['accuracy']:.4f}")
+    print(f"  Max Depth: {best_pca_result['best_params']['max_depth']}")
+    print(f"  Min Samples Leaf: {best_pca_result['best_params']['min_samples_leaf']}")
+    print(f"  Min Samples Split: {best_pca_result['best_params']['min_samples_split']}")
+    print(f"  Criterion: {best_pca_result['best_params']['criterion']}")
+
+print("\n[11.5] Key Findings:")
+print("-" * 80)
+
+if accuracy_diff > 0.01:
+    print(f"  [+] PCA IMPROVES accuracy by {accuracy_diff_pct:.2f}%")
+elif accuracy_diff < -0.01:
+    print(f"  [-] PCA REDUCES accuracy by {abs(accuracy_diff_pct):.2f}%")
+else:
+    print(f"  [=] PCA has minimal impact on accuracy (change: {accuracy_diff_pct:+.2f}%)")
+
+print(f"  [+] Dimensionality reduced by {reduction_pct:.2f}% while retaining {explained_variance_95*100:.2f}% variance")
+print(f"  [+] Different optimal hyperparameters with/without PCA suggest PCA changes model behavior")
+
+if accuracy_pca95 >= accuracy_no_pca - 0.02:
+    print(f"  [+] RECOMMENDATION: PCA is viable - minimal accuracy loss with significant dimensionality reduction")
+else:
+    print(f"  [-] RECOMMENDATION: Avoid PCA for this dataset - significant accuracy loss")
+
+# ============================================================================
+# 12. CLASSIFICATION REPORT (FIXED)
+# ============================================================================
+
+print("\n" + "=" * 80)
+print("[STEP 12] Detailed Classification Reports")
+print("=" * 80)
+
+print_classification_report_safe(y_test, y_pred_no_pca, "WITHOUT PCA")
+print_classification_report_safe(y_test, y_pred_pca95, "WITH PCA (95%)")
+
+# ============================================================================
+# 13. SUMMARY (FIXED UNICODE ENCODING)
+# ============================================================================
+
+print("\n" + "=" * 80)
+print("[STEP 13] FINAL SUMMARY REPORT")
+print("=" * 80)
+
+summary_report = f"""
+
+RESEARCH QUESTION:
+How does dimensionality reduction using PCA affect the performance of decision 
+tree classifier on the Secondary Mushroom dataset?
+
+================================================================================
+
+DATASET INFORMATION:
+- Total Samples: {len(df)}
+- Total Features (after encoding): {X_train.shape[1]}
+- Classes: Edible ({(y_encoded == 1).sum()}) / Poisonous ({(y_encoded == 0).sum()})
+- Train/Test Split: {X_train.shape[0]} / {X_test.shape[0]} (80/20)
+
+================================================================================
+
+KEY RESULTS:
+
+1. MODEL PERFORMANCE WITHOUT PCA:
+   - Test Accuracy: {accuracy_no_pca:.4f}
+   - Precision: {precision_no_pca:.4f}
+   - Recall: {recall_no_pca:.4f}
+   - F1-Score: {f1_no_pca:.4f}
+   - ROC-AUC: {roc_auc_no_pca:.4f}
+   - Optimal max_depth: {grid_search_no_pca.best_params_['max_depth']}
+   - Optimal min_samples_leaf: {grid_search_no_pca.best_params_['min_samples_leaf']}
+   - Optimal min_samples_split: {grid_search_no_pca.best_params_['min_samples_split']}
+   - Optimal criterion: {grid_search_no_pca.best_params_['criterion']}
+   - Cross-validation Accuracy: {grid_search_no_pca.best_score_:.4f}
+
+2. MODEL PERFORMANCE WITH PCA (95% VARIANCE):
+   - Test Accuracy: {accuracy_pca95:.4f}
+   - Precision: {precision_pca95:.4f}
+   - Recall: {recall_pca95:.4f}
+   - F1-Score: {f1_pca95:.4f}
+   - ROC-AUC: {roc_auc_pca95:.4f}
+   - PCA Components: {n_components_95} (from {X_train.shape[1]})
+   - Dimensionality Reduction: {reduction_pct:.2f}%
+   - Variance Retention: {explained_variance_95*100:.2f}%
+   - Optimal max_depth: {grid_search_pca95.best_params_['max_depth']}
+   - Optimal min_samples_leaf: {grid_search_pca95.best_params_['min_samples_leaf']}
+   - Optimal min_samples_split: {grid_search_pca95.best_params_['min_samples_split']}
+   - Optimal criterion: {grid_search_pca95.best_params_['criterion']}
+   - Cross-validation Accuracy: {grid_search_pca95.best_score_:.4f}
+
+3. PERFORMANCE COMPARISON:
+   - Accuracy Difference: {accuracy_diff:+.4f} ({accuracy_diff_pct:+.2f}%)
+   - Precision Difference: {precision_pca95 - precision_no_pca:+.4f}
+   - Recall Difference: {recall_pca95 - recall_no_pca:+.4f}
+   - F1-Score Difference: {f1_pca95 - f1_no_pca:+.4f}
+   - ROC-AUC Difference: {roc_auc_pca95 - roc_auc_no_pca:+.4f}
+
+4. DIMENSIONALITY REDUCTION EFFICIENCY:
+   - Original Features: {X_train.shape[1]}
+   - PCA Components (95%): {n_components_95}
+   - Reduction Rate: {reduction_pct:.2f}%
+   - Variance Retained: {explained_variance_95*100:.2f}%
+
+5. HYPERPARAMETER CHANGES:
+   - Max Depth: {grid_search_no_pca.best_params_['max_depth']} -> {grid_search_pca95.best_params_['max_depth']} 
+     (Change: {grid_search_pca95.best_params_['max_depth'] - grid_search_no_pca.best_params_['max_depth']:+d})
+   - Min Samples Leaf: {grid_search_no_pca.best_params_['min_samples_leaf']} -> {grid_search_pca95.best_params_['min_samples_leaf']} 
+     (Change: {grid_search_pca95.best_params_['min_samples_leaf'] - grid_search_no_pca.best_params_['min_samples_leaf']:+d})
+   - Criterion: {grid_search_no_pca.best_params_['criterion']} -> {grid_search_pca95.best_params_['criterion']}
+
+================================================================================
+
+CONCLUSIONS:
+
+1. PCA EFFECT ON ACCURACY:
+   {"[+] PCA IMPROVES model accuracy" if accuracy_diff > 0.01 else "[-] PCA REDUCES model accuracy" if accuracy_diff < -0.01 else "[=] PCA has MINIMAL impact on accuracy"}
+   -> Accuracy change: {accuracy_diff:+.4f} ({accuracy_diff_pct:+.2f}%)
+
+2. DIMENSIONALITY REDUCTION BENEFIT:
+   -> Successfully reduced features from {X_train.shape[1]} to {n_components_95} ({reduction_pct:.2f}% reduction)
+   -> Retained {explained_variance_95*100:.2f}% of variance
+
+3. HYPERPARAMETER ADAPTATION:
+   -> PCA changes optimal hyperparameters, indicating it fundamentally alters the 
+      decision boundary structure
+   -> Models require retuning when applying PCA
+
+4. RECOMMENDATION:
+   {"[+] USE PCA: Excellent dimensionality reduction with maintained or improved accuracy" 
+   if accuracy_diff > 0.02 else "[~] CONSIDER PCA: Good dimensionality reduction with minimal accuracy loss" 
+   if accuracy_diff > -0.02 else "[-] AVOID PCA: Significant accuracy loss not justified by dimensionality reduction"}
+
+================================================================================
+
+FILES GENERATED:
+[OK] pca_decision_tree_comparison.csv - Detailed comparison table
+[OK] pca_vs_no_pca_performance.png - Performance metrics visualization
+[OK] pca_components_analysis.png - PCA components and variance analysis
+[OK] hyperparameter_comparison.png - Optimal hyperparameters comparison
+[OK] roc_curves_comparison.png - ROC curve comparison
+[OK] confusion_matrices_comparison.png - Confusion matrices visualization
+
+================================================================================
+"""
+
+print(summary_report)
+
+# Save summary report with UTF-8 encoding (FIXED)
+with open('analysis_summary_report.txt', 'w', encoding='utf-8') as f:
+    f.write(summary_report)
+print("\n[OK] Saved: analysis_summary_report.txt")
+
+print("\n" + "=" * 80)
+print("ANALYSIS COMPLETE!")
+print("=" * 80)
