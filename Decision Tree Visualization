@@ -1,0 +1,564 @@
+"""
+Decision Tree Visualization for Secondary Mushroom Dataset
+Determines whether a mushroom is poisonous using decision trees with/without PCA
+
+This script creates multiple visualizations of the decision tree structure
+to help understand how the model classifies mushrooms.
+"""
+
+import pandas as pd
+import numpy as np
+import matplotlib.pyplot as plt
+import seaborn as sns
+from sklearn.preprocessing import StandardScaler, LabelEncoder
+from sklearn.decomposition import PCA
+from sklearn.tree import DecisionTreeClassifier, plot_tree
+from sklearn.model_selection import train_test_split, GridSearchCV
+from sklearn.metrics import accuracy_score, classification_report, confusion_matrix
+from ucimlrepo import fetch_ucirepo
+import warnings
+warnings.filterwarnings('ignore')
+
+# ============================================================================
+# 1. FETCH AND PREPROCESS DATA
+# ============================================================================
+print("=" * 80)
+print("FETCHING SECONDARY MUSHROOM DATASET")
+print("=" * 80)
+
+# Fetch dataset
+secondary_mushroom = fetch_ucirepo(id=848)
+X = secondary_mushroom.data.features
+y = secondary_mushroom.data.targets
+
+print(f"Dataset shape: {X.shape}")
+print(f"Target classes: {y.iloc[:, 0].unique()}")
+
+# Handle missing values
+X = X.fillna(X.mean(numeric_only=True))
+for col in X.columns:
+    if X[col].dtype == 'object':
+        X[col] = X[col].fillna(X[col].mode()[0])
+
+# Separate features and target
+target_col = y.columns[0]
+y_series = y[target_col]
+
+# Encode target
+label_encoder = LabelEncoder()
+y_encoded = label_encoder.fit_transform(y_series)
+
+print(f"\nTarget encoding:")
+for class_label, encoded_value in zip(label_encoder.classes_, 
+                                      label_encoder.transform(label_encoder.classes_)):
+    print(f"  {class_label} → {encoded_value}")
+
+# ============================================================================
+# 2. DATA PREPROCESSING
+# ============================================================================
+print("\n" + "=" * 80)
+print("DATA PREPROCESSING")
+print("=" * 80)
+
+# One-hot encode categorical variables
+categorical_cols = X.select_dtypes(include=['object']).columns.tolist()
+numerical_cols = X.select_dtypes(include=['int64', 'float64']).columns.tolist()
+
+print(f"\nEncoding {len(categorical_cols)} categorical features...")
+X_encoded = pd.get_dummies(X, columns=categorical_cols, drop_first=True)
+
+print(f"Scaling {X_encoded.shape[1]} features...")
+scaler = StandardScaler()
+X_scaled = scaler.fit_transform(X_encoded)
+X_scaled = pd.DataFrame(X_scaled, columns=X_encoded.columns)
+
+print(f"Preprocessed data shape: {X_scaled.shape}")
+
+# Train-test split
+X_train, X_test, y_train, y_test = train_test_split(
+    X_scaled, y_encoded, test_size=0.2, random_state=42, stratify=y_encoded
+)
+
+print(f"Training set: {X_train.shape[0]} samples")
+print(f"Test set: {X_test.shape[0]} samples")
+
+# ============================================================================
+# 3. TRAIN BASELINE DECISION TREE (WITHOUT PCA)
+# ============================================================================
+print("\n" + "=" * 80)
+print("TRAINING BASELINE DECISION TREE (WITHOUT PCA)")
+print("=" * 80)
+
+# Hyperparameter grid
+param_grid = {
+    'max_depth': [5, 10, 15, 20, None],
+    'min_samples_leaf': [1, 2, 5, 10],
+    'criterion': ['gini', 'entropy']
+}
+
+# GridSearchCV
+dt_baseline = DecisionTreeClassifier(random_state=42)
+grid_search_baseline = GridSearchCV(
+    dt_baseline, param_grid, cv=5, scoring='accuracy', n_jobs=-1, verbose=0
+)
+grid_search_baseline.fit(X_train, y_train)
+
+best_params_baseline = grid_search_baseline.best_params_
+print(f"\nBest hyperparameters: {best_params_baseline}")
+
+# Train final baseline model
+best_dt_baseline = DecisionTreeClassifier(**best_params_baseline, random_state=42)
+best_dt_baseline.fit(X_train, y_train)
+
+# Evaluate
+y_pred_baseline = best_dt_baseline.predict(X_test)
+baseline_accuracy = accuracy_score(y_test, y_pred_baseline)
+print(f"Test Accuracy: {baseline_accuracy:.4f}")
+
+# ============================================================================
+# 4. TRAIN PCA DECISION TREE
+# ============================================================================
+print("\n" + "=" * 80)
+print("TRAINING PCA DECISION TREE")
+print("=" * 80)
+
+# Apply PCA (95% variance)
+pca = PCA(n_components=0.95, random_state=42)
+X_train_pca = pca.fit_transform(X_train)
+X_test_pca = pca.transform(X_test)
+
+print(f"PCA components: {X_train_pca.shape[1]}")
+print(f"Variance explained: {np.sum(pca.explained_variance_ratio_):.4f}")
+
+# GridSearchCV with PCA
+dt_pca = DecisionTreeClassifier(random_state=42)
+grid_search_pca = GridSearchCV(
+    dt_pca, param_grid, cv=5, scoring='accuracy', n_jobs=-1, verbose=0
+)
+grid_search_pca.fit(X_train_pca, y_train)
+
+best_params_pca = grid_search_pca.best_params_
+print(f"\nBest hyperparameters: {best_params_pca}")
+
+# Train final PCA model
+best_dt_pca = DecisionTreeClassifier(**best_params_pca, random_state=42)
+best_dt_pca.fit(X_train_pca, y_train)
+
+# Evaluate
+y_pred_pca = best_dt_pca.predict(X_test_pca)
+pca_accuracy = accuracy_score(y_test, y_pred_pca)
+print(f"Test Accuracy: {pca_accuracy:.4f}")
+
+# ============================================================================
+# 5. VISUALIZE BASELINE DECISION TREE (FULL)
+# ============================================================================
+print("\n" + "=" * 80)
+print("VISUALIZING BASELINE DECISION TREE")
+print("=" * 80)
+
+# Full tree visualization
+fig, ax = plt.subplots(figsize=(25, 15))
+plot_tree(
+    best_dt_baseline,
+    feature_names=X_encoded.columns.tolist(),
+    class_names=label_encoder.classes_,
+    filled=True,
+    rounded=True,
+    fontsize=10,
+    ax=ax,
+    proportion=True
+)
+plt.title(f'Baseline Decision Tree (No PCA)\nAccuracy: {baseline_accuracy:.4f}\nMax Depth: {best_params_baseline["max_depth"]}',
+          fontsize=16, fontweight='bold', pad=20)
+plt.tight_layout()
+plt.savefig('01_baseline_tree_full.png', dpi=300, bbox_inches='tight')
+print("✓ Saved: 01_baseline_tree_full.png")
+plt.show()
+
+# ============================================================================
+# 6. VISUALIZE BASELINE DECISION TREE (LIMITED DEPTH FOR CLARITY)
+# ============================================================================
+print("\nVisualizing baseline tree with limited depth for clarity...")
+
+# Create a shallow copy for visualization (max depth 4)
+dt_baseline_shallow = DecisionTreeClassifier(
+    **{**best_params_baseline, 'max_depth': min(4, best_params_baseline['max_depth'] or 4)},
+    random_state=42
+)
+dt_baseline_shallow.fit(X_train, y_train)
+
+fig, ax = plt.subplots(figsize=(20, 12))
+plot_tree(
+    dt_baseline_shallow,
+    feature_names=X_encoded.columns.tolist(),
+    class_names=label_encoder.classes_,
+    filled=True,
+    rounded=True,
+    fontsize=10,
+    ax=ax,
+    proportion=True
+)
+plt.title(f'Baseline Decision Tree - Simplified (Depth=4)\nShows main decision paths clearly',
+          fontsize=16, fontweight='bold', pad=20)
+plt.tight_layout()
+plt.savefig('02_baseline_tree_simplified.png', dpi=300, bbox_inches='tight')
+print("✓ Saved: 02_baseline_tree_simplified.png")
+plt.show()
+
+# ============================================================================
+# 7. VISUALIZE PCA DECISION TREE (FULL)
+# ============================================================================
+print("\nVisualizing PCA decision tree...")
+
+# Generate PCA component names
+pca_feature_names = [f'PC{i+1}' for i in range(X_train_pca.shape[1])]
+
+fig, ax = plt.subplots(figsize=(25, 15))
+plot_tree(
+    best_dt_pca,
+    feature_names=pca_feature_names,
+    class_names=label_encoder.classes_,
+    filled=True,
+    rounded=True,
+    fontsize=10,
+    ax=ax,
+    proportion=True
+)
+plt.title(f'PCA Decision Tree (95% Variance, n={X_train_pca.shape[1]} components)\nAccuracy: {pca_accuracy:.4f}\nMax Depth: {best_params_pca["max_depth"]}',
+          fontsize=16, fontweight='bold', pad=20)
+plt.tight_layout()
+plt.savefig('03_pca_tree_full.png', dpi=300, bbox_inches='tight')
+print("✓ Saved: 03_pca_tree_full.png")
+plt.show()
+
+# ============================================================================
+# 8. VISUALIZE PCA DECISION TREE (LIMITED DEPTH)
+# ============================================================================
+print("\nVisualizing PCA tree with limited depth...")
+
+dt_pca_shallow = DecisionTreeClassifier(
+    **{**best_params_pca, 'max_depth': min(4, best_params_pca['max_depth'] or 4)},
+    random_state=42
+)
+dt_pca_shallow.fit(X_train_pca, y_train)
+
+fig, ax = plt.subplots(figsize=(20, 12))
+plot_tree(
+    dt_pca_shallow,
+    feature_names=pca_feature_names,
+    class_names=label_encoder.classes_,
+    filled=True,
+    rounded=True,
+    fontsize=10,
+    ax=ax,
+    proportion=True
+)
+plt.title(f'PCA Decision Tree - Simplified (Depth=4)\nShows main decision paths clearly',
+          fontsize=16, fontweight='bold', pad=20)
+plt.tight_layout()
+plt.savefig('04_pca_tree_simplified.png', dpi=300, bbox_inches='tight')
+print("✓ Saved: 04_pca_tree_simplified.png")
+plt.show()
+
+# ============================================================================
+# 9. FEATURE IMPORTANCE VISUALIZATION
+# ============================================================================
+print("\n" + "=" * 80)
+print("FEATURE IMPORTANCE ANALYSIS")
+print("=" * 80)
+
+# Get feature importances
+baseline_importances = best_dt_baseline.feature_importances_
+pca_importances = best_dt_pca.feature_importances_
+
+# Sort and get top features
+baseline_feature_names = X_encoded.columns.tolist()
+baseline_importance_df = pd.DataFrame({
+    'Feature': baseline_feature_names,
+    'Importance': baseline_importances
+}).sort_values('Importance', ascending=False).head(15)
+
+pca_importance_df = pd.DataFrame({
+    'Component': pca_feature_names,
+    'Importance': pca_importances
+}).sort_values('Importance', ascending=False).head(15)
+
+# Visualize feature importances
+fig, axes = plt.subplots(1, 2, figsize=(16, 8))
+
+# Baseline importances
+ax = axes[0]
+colors = plt.cm.viridis(np.linspace(0.3, 0.9, len(baseline_importance_df)))
+bars = ax.barh(range(len(baseline_importance_df)), baseline_importance_df['Importance'], color=colors, edgecolor='black')
+ax.set_yticks(range(len(baseline_importance_df)))
+ax.set_yticklabels(baseline_importance_df['Feature'], fontsize=10)
+ax.invert_yaxis()
+ax.set_xlabel('Importance Score', fontsize=11, fontweight='bold')
+ax.set_title('Top 15 Feature Importances - Baseline Model (No PCA)', fontsize=12, fontweight='bold')
+ax.grid(True, alpha=0.3, axis='x')
+for i, (idx, row) in enumerate(baseline_importance_df.iterrows()):
+    ax.text(row['Importance'], i, f" {row['Importance']:.4f}", va='center', fontsize=9)
+
+# PCA importances
+ax = axes[1]
+colors = plt.cm.plasma(np.linspace(0.3, 0.9, len(pca_importance_df)))
+bars = ax.barh(range(len(pca_importance_df)), pca_importance_df['Importance'], color=colors, edgecolor='black')
+ax.set_yticks(range(len(pca_importance_df)))
+ax.set_yticklabels(pca_importance_df['Component'], fontsize=10)
+ax.invert_yaxis()
+ax.set_xlabel('Importance Score', fontsize=11, fontweight='bold')
+ax.set_title(f'Top 15 Component Importances - PCA Model (n={X_train_pca.shape[1]})', fontsize=12, fontweight='bold')
+ax.grid(True, alpha=0.3, axis='x')
+for i, (idx, row) in enumerate(pca_importance_df.iterrows()):
+    ax.text(row['Importance'], i, f" {row['Importance']:.4f}", va='center', fontsize=9)
+
+plt.tight_layout()
+plt.savefig('05_feature_importances_comparison.png', dpi=300, bbox_inches='tight')
+print("✓ Saved: 05_feature_importances_comparison.png")
+plt.show()
+
+# ============================================================================
+# 10. DECISION PATH VISUALIZATION
+# ============================================================================
+print("\n" + "=" * 80)
+print("DECISION PATH ANALYSIS")
+print("=" * 80)
+
+# Analyze decision paths for sample predictions
+print("\nAnalyzing decision paths for sample mushrooms...\n")
+
+# Get a few examples from each class
+edible_indices = np.where(y_test == 0)[0][:3]
+poisonous_indices = np.where(y_test == 1)[0][:3]
+sample_indices = np.concatenate([edible_indices, poisonous_indices])
+
+print("BASELINE MODEL - DECISION PATHS")
+print("-" * 80)
+
+for idx in sample_indices:
+    sample = X_test.iloc[idx:idx+1]
+    prediction = best_dt_baseline.predict(sample)[0]
+    probability = best_dt_baseline.predict_proba(sample)[0]
+    true_label = label_encoder.classes_[y_test[idx]]
+    pred_label = label_encoder.classes_[prediction]
+    
+    # Get decision path (correctly)
+    decision_path_sparse = best_dt_baseline.decision_path(sample)
+    node_index = decision_path_sparse.indices
+    
+    print(f"\nSample {idx}:")
+    print(f"  True Class: {true_label}")
+    print(f"  Predicted Class: {pred_label}")
+    print(f"  Confidence: {max(probability):.4f}")
+    print(f"  Class Probabilities:")
+    for class_name, prob in zip(label_encoder.classes_, probability):
+        print(f"    - {class_name}: {prob:.4f}")
+    print(f"  Decision Path Length: {len(node_index)} nodes")
+
+# ============================================================================
+# 11. TREE STATISTICS COMPARISON
+# ============================================================================
+print("\n" + "=" * 80)
+print("TREE STATISTICS COMPARISON")
+print("=" * 80)
+
+baseline_stats = {
+    'max_depth': best_dt_baseline.get_depth(),
+    'n_leaves': best_dt_baseline.get_n_leaves(),
+    'n_nodes': best_dt_baseline.tree_.node_count,
+}
+
+pca_stats = {
+    'max_depth': best_dt_pca.get_depth(),
+    'n_leaves': best_dt_pca.get_n_leaves(),
+    'n_nodes': best_dt_pca.tree_.node_count,
+}
+
+print(f"\nBaseline Model (No PCA):")
+for stat, value in baseline_stats.items():
+    print(f"  {stat}: {value}")
+
+print(f"\nPCA Model (95% Variance):")
+for stat, value in pca_stats.items():
+    print(f"  {stat}: {value}")
+
+# Visualize tree statistics
+fig, axes = plt.subplots(1, 3, figsize=(15, 5))
+
+stats = ['max_depth', 'n_leaves', 'n_nodes']
+colors = ['steelblue', 'coral']
+
+for i, stat in enumerate(stats):
+    ax = axes[i]
+    models = ['Baseline\n(No PCA)', f'PCA\n(n={X_train_pca.shape[1]})']
+    values = [baseline_stats[stat], pca_stats[stat]]
+    
+    bars = ax.bar(models, values, color=colors, edgecolor='black', linewidth=2, alpha=0.8)
+    ax.set_ylabel(stat.replace('_', ' ').title(), fontsize=11, fontweight='bold')
+    ax.set_title(f'{stat.replace("_", " ").title()} Comparison', fontsize=12, fontweight='bold')
+    ax.grid(True, alpha=0.3, axis='y')
+    
+    # Add value labels
+    for bar in bars:
+        height = bar.get_height()
+        ax.text(bar.get_x() + bar.get_width()/2., height,
+                f'{int(height)}', ha='center', va='bottom', fontsize=12, fontweight='bold')
+
+plt.tight_layout()
+plt.savefig('06_tree_statistics_comparison.png', dpi=300, bbox_inches='tight')
+print("\n✓ Saved: 06_tree_statistics_comparison.png")
+plt.show()
+
+# ============================================================================
+# 12. CONFUSION MATRICES
+# ============================================================================
+print("\n" + "=" * 80)
+print("CONFUSION MATRICES")
+print("=" * 80)
+
+cm_baseline = confusion_matrix(y_test, y_pred_baseline)
+cm_pca = confusion_matrix(y_test, y_pred_pca)
+
+fig, axes = plt.subplots(1, 2, figsize=(14, 5))
+
+# Baseline confusion matrix
+sns.heatmap(cm_baseline, annot=True, fmt='d', cmap='Blues', ax=axes[0],
+            xticklabels=label_encoder.classes_, yticklabels=label_encoder.classes_,
+            cbar_kws={'label': 'Count'}, linewidths=2, linecolor='black')
+axes[0].set_title(f'Baseline Model Confusion Matrix\nAccuracy: {baseline_accuracy:.4f}',
+                  fontsize=12, fontweight='bold')
+axes[0].set_ylabel('True Label', fontsize=11, fontweight='bold')
+axes[0].set_xlabel('Predicted Label', fontsize=11, fontweight='bold')
+
+# PCA confusion matrix
+sns.heatmap(cm_pca, annot=True, fmt='d', cmap='Greens', ax=axes[1],
+            xticklabels=label_encoder.classes_, yticklabels=label_encoder.classes_,
+            cbar_kws={'label': 'Count'}, linewidths=2, linecolor='black')
+axes[1].set_title(f'PCA Model Confusion Matrix\nAccuracy: {pca_accuracy:.4f}',
+                  fontsize=12, fontweight='bold')
+axes[1].set_ylabel('True Label', fontsize=11, fontweight='bold')
+axes[1].set_xlabel('Predicted Label', fontsize=11, fontweight='bold')
+
+plt.tight_layout()
+plt.savefig('07_confusion_matrices.png', dpi=300, bbox_inches='tight')
+print("✓ Saved: 07_confusion_matrices.png")
+plt.show()
+
+# ============================================================================
+# 13. CLASSIFICATION REPORTS
+# ============================================================================
+print("\n" + "=" * 80)
+print("CLASSIFICATION REPORTS")
+print("=" * 80)
+
+print("\nBASELINE MODEL:")
+print(classification_report(y_test, y_pred_baseline, target_names=label_encoder.classes_))
+
+print("\nPCA MODEL:")
+print(classification_report(y_test, y_pred_pca, target_names=label_encoder.classes_))
+
+# ============================================================================
+# 14. INTERACTIVE PREDICTION FUNCTION
+# ============================================================================
+print("\n" + "=" * 80)
+print("CREATING PREDICTION FUNCTIONS")
+print("=" * 80)
+
+def predict_mushroom_baseline(feature_dict):
+    """
+    Predict if a mushroom is poisonous using baseline model
+    
+    Parameters:
+    feature_dict: Dictionary of feature values (must match original feature names)
+    """
+    # Create dataframe from dict
+    sample_df = pd.DataFrame([feature_dict])
+    
+    # One-hot encode
+    sample_encoded = pd.get_dummies(sample_df, columns=categorical_cols, drop_first=True)
+    
+    # Ensure all columns match training data
+    for col in X_encoded.columns:
+        if col not in sample_encoded.columns:
+            sample_encoded[col] = 0
+    sample_encoded = sample_encoded[X_encoded.columns]
+    
+    # Scale
+    sample_scaled = scaler.transform(sample_encoded)
+    
+    # Predict
+    prediction = best_dt_baseline.predict(sample_scaled)[0]
+    probability = best_dt_baseline.predict_proba(sample_scaled)[0]
+    
+    return {
+        'prediction': label_encoder.classes_[prediction],
+        'confidence': max(probability),
+        'probabilities': dict(zip(label_encoder.classes_, probability))
+    }
+
+def predict_mushroom_pca(feature_dict):
+    """
+    Predict if a mushroom is poisonous using PCA model
+    
+    Parameters:
+    feature_dict: Dictionary of feature values (must match original feature names)
+    """
+    # Create dataframe from dict
+    sample_df = pd.DataFrame([feature_dict])
+    
+    # One-hot encode
+    sample_encoded = pd.get_dummies(sample_df, columns=categorical_cols, drop_first=True)
+    
+    # Ensure all columns match training data
+    for col in X_encoded.columns:
+        if col not in sample_encoded.columns:
+            sample_encoded[col] = 0
+    sample_encoded = sample_encoded[X_encoded.columns]
+    
+    # Scale
+    sample_scaled = scaler.transform(sample_encoded)
+    
+    # Apply PCA
+    sample_pca = pca.transform(sample_scaled)
+    
+    # Predict
+    prediction = best_dt_pca.predict(sample_pca)[0]
+    probability = best_dt_pca.predict_proba(sample_pca)[0]
+    
+    return {
+        'prediction': label_encoder.classes_[prediction],
+        'confidence': max(probability),
+        'probabilities': dict(zip(label_encoder.classes_, probability))
+    }
+
+# Save prediction functions
+print("\n✓ Prediction functions created:")
+print("  - predict_mushroom_baseline(feature_dict)")
+print("  - predict_mushroom_pca(feature_dict)")
+
+# ============================================================================
+# 15. SUMMARY AND OUTPUT
+# ============================================================================
+print("\n" + "=" * 80)
+print("ANALYSIS COMPLETE!")
+print("=" * 80)
+
+print("\nGenerated Visualizations:")
+print("  1. 01_baseline_tree_full.png - Full baseline decision tree")
+print("  2. 02_baseline_tree_simplified.png - Simplified baseline tree (depth=4)")
+print("  3. 03_pca_tree_full.png - Full PCA decision tree")
+print("  4. 04_pca_tree_simplified.png - Simplified PCA tree (depth=4)")
+print("  5. 05_feature_importances_comparison.png - Top 15 important features/components")
+print("  6. 06_tree_statistics_comparison.png - Tree depth, leaves, and nodes comparison")
+print("  7. 07_confusion_matrices.png - Prediction confusion matrices")
+
+print(f"\nModel Performance Summary:")
+print(f"  Baseline Accuracy: {baseline_accuracy:.4f}")
+print(f"  PCA Accuracy: {pca_accuracy:.4f}")
+print(f"  Difference: {pca_accuracy - baseline_accuracy:+.4f}")
+
+print(f"\nTree Complexity:")
+print(f"  Baseline - Depth: {baseline_stats['max_depth']}, Leaves: {baseline_stats['n_leaves']}, Nodes: {baseline_stats['n_nodes']}")
+print(f"  PCA - Depth: {pca_stats['max_depth']}, Leaves: {pca_stats['n_leaves']}, Nodes: {pca_stats['n_nodes']}")
+
+print("\n" + "=" * 80)
